@@ -1,0 +1,85 @@
+# ============================================================
+# One-cell: Qwen3.8-27B-OBLITERATED + llama-server + tmate SSH
+# Fresh Colab · T4 GPU · Free tier
+# ============================================================
+
+import os, subprocess, time, threading
+
+# ---------- Config (change password if you want) ----------
+SSH_PASSWORD = "qwen123"          # change this
+MODEL_REPO   = "OBLITERATUS/Qwen3.8-27B-OBLITERATED"
+QUANT_FILE   = "Qwen3.8-27B-OBLITERATED-Q3_K_M.gguf"   # ~13.5 GB – fits T4
+PORT         = 3005
+
+print(">>> Starting setup...")
+
+# 1. Basic packages
+!apt-get update -qq
+!apt-get install -y -qq wget curl git lsof screen tmux > /dev/null
+
+# 2. Install llama.cpp (prebuilt CUDA binary – fastest)
+!curl -L -o llama.zip https://github.com/ggerganov/llama.cpp/releases/latest/download/llama-bXXXX-bin-ubuntu-x64.zip 2>/dev/null || \
+ curl -L -o llama.zip https://github.com/ggerganov/llama.cpp/releases/download/b4500/llama-b4500-bin-ubuntu-x64.zip
+!unzip -o llama.zip -d /content/llama > /dev/null
+!chmod +x /content/llama/llama-server /content/llama/llama-cli 2>/dev/null || true
+
+# Fallback: build if binary missing
+if not os.path.exists("/content/llama/llama-server"):
+    print("Building llama.cpp from source (takes ~10-15 min)...")
+    !git clone --depth 1 https://github.com/ggerganov/llama.cpp
+    %cd llama.cpp
+    !make LLAMA_CUDA=1 -j$(nproc) > /dev/null
+    !cp llama-server llama-cli /content/llama/
+    %cd /content
+
+# 3. Download the model (Q3_K_M)
+MODEL_DIR = "/content/models"
+os.makedirs(MODEL_DIR, exist_ok=True)
+MODEL_PATH = f"{MODEL_DIR}/{QUANT_FILE}"
+
+if not os.path.exists(MODEL_PATH):
+    print(f">>> Downloading {QUANT_FILE} (~13.5 GB) – this is the long part...")
+    !huggingface-cli download {MODEL_REPO} {QUANT_FILE} --local-dir {MODEL_DIR} --local-dir-use-symlinks False
+else:
+    print(">>> Model already present.")
+
+# 4. Start llama-server in background
+print(">>> Starting llama-server on port", PORT)
+server_cmd = f"""
+/content/llama/llama-server \
+  -m {MODEL_PATH} \
+  --host 0.0.0.0 --port {PORT} \
+  -ngl 99 \
+  -c 8192 \
+  --parallel 1 \
+  --cont-batching \
+  > /content/llama-server.log 2>&1
+"""
+subprocess.Popen(server_cmd, shell=True)
+time.sleep(8)
+print("llama-server log tail:")
+!tail -n 15 /content/llama-server.log
+
+# 5. Install & start tmate (easy SSH)
+print("\n>>> Setting up tmate SSH...")
+!wget -q -nc https://github.com/tmate-io/tmate/releases/download/2.4.0/tmate-2.4.0-static-linux-amd64.tar.xz -O tmate.tar.xz
+!tar -xf tmate.tar.xz
+!./tmate-2.4.0-static-linux-amd64/tmate -S /tmp/tmate.sock new-session -d
+!./tmate-2.4.0-static-linux-amd64/tmate -S /tmp/tmate.sock wait-tmate-ready
+print("\n" + "="*60)
+print(">>> READY – copy the SSH command below into Termius or iSH:")
+!./tmate-2.4.0-static-linux-amd64/tmate -S /tmp/tmate.sock display -p "#{tmate_ssh}"
+print("="*60)
+print("Web interface (optional):")
+!./tmate-2.4.0-static-linux-amd64/tmate -S /tmp/tmate.sock display -p "#{tmate_web}"
+print("\nAPI endpoint once you are inside:  http://localhost:3005/v1/chat/completions")
+print("Keep this Colab tab open + runtime connected.")
+
+# Simple keep-alive so Colab doesn’t disconnect too fast
+def keep_alive():
+    while True:
+        time.sleep(60)
+        os.system("echo keep-alive > /dev/null")
+threading.Thread(target=keep_alive, daemon=True).start()
+
+print("\n>>> Setup finished. Use the tmate SSH line above.")
